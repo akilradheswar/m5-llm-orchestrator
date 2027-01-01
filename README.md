@@ -59,7 +59,6 @@ m5_llm_orchestrator/
 ├── reports/
 │   └── eval_report.json
 │
-├── .env
 ├── .env.example
 ├── .gitignore
 ├── requirements.txt
@@ -72,8 +71,8 @@ m5_llm_orchestrator/
 ### 1. Clone the repository
 
 ```bash
-git clone YOUR_REPOSITORY_URL
-cd m5_llm_orchestrator
+git clone https://github.com/akilradheswar/m5-llm-orchestrator.git
+cd m5-llm-orchestrator
 ```
 
 ### 2. Create a virtual environment
