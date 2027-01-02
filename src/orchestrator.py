@@ -1,38 +1,58 @@
+import json
 from collections import deque
 from typing import Any
 
 from src.router import route_request
-from src.providers import generate_with_failover, ProviderError
+from src.providers import generate_with_failover
 from src.extractor import validate_with_repair
+from src.schemas import MatchedLead, ExtractedAction
 
 
-# Dead-letter queue for requests needing human review
 manual_review_queue = deque()
 
 
 def repair_response(original_response: str, error: str) -> str:
-    """Ask an LLM to correct invalid JSON using validation feedback."""
-
     repair_prompt = f"""
-Correct the following response into valid JSON.
+Fix the following invalid JSON response.
 
 Original response:
 {original_response}
 
-Validation errors:
+Validation error:
 {error}
 
-Return ONLY JSON with these exact fields:
-intent, status, confidence, summary, category.
+Return ONLY valid JSON with these fields:
+- intent
+- status
+- confidence
+- summary
+- category
 
-Allowed intent:
-sales, support, lead_qualification, other
+Do not include explanations or Markdown.
+"""
 
-Allowed status:
-success, needs_review, rejected
+    result = generate_with_failover(repair_prompt)
+    return result["response"]
 
-Allowed category:
-lead, customer_support, general, unknown
+
+def repair_matched_action(original_response: str, error: str) -> str:
+    repair_prompt = f"""
+Fix the following invalid JSON response.
+
+Original response:
+{original_response}
+
+Validation error:
+{error}
+
+Return ONLY valid JSON with these fields:
+- record_id
+- category
+- structured_fields
+- draft_text
+- needs_human
+
+Do not include explanations or Markdown.
 """
 
     result = generate_with_failover(repair_prompt)
@@ -42,42 +62,45 @@ lead, customer_support, general, unknown
 def process_request(
     user_text: str,
     provider_function=None,
-    repair_function=None,
+    repair_function=None
 ) -> dict[str, Any]:
-    """
-    Process a user request through routing, LLM extraction,
-    provider failover, and one validation repair.
-    """
-
-    routing = route_request(user_text)
-
-    if routing["route"] == "blocked":
-        return {
-            "status": "blocked",
-            "reason": routing["reason"],
-        }
-
-    prompt = f"""
-Analyze the following business request.
-
-Return ONLY a JSON object with:
-intent, status, confidence, summary, category.
-
-Allowed intent:
-sales, support, lead_qualification, other
-
-Allowed status:
-success, needs_review, rejected
-
-Allowed category:
-lead, customer_support, general, unknown
-
-User request:
-{user_text}
-"""
 
     try:
-        # Initial LLM call
+        routing = route_request(user_text)
+
+        if routing["route"] == "blocked":
+            return {
+                "status": "blocked",
+                "reason": routing["reason"]
+            }
+
+        prompt = f"""
+You are a structured business information extraction assistant.
+
+Analyze the following request and return ONLY valid JSON.
+
+Request:
+{routing["safe_text"]}
+
+Required JSON format:
+{{
+    "intent": "sales",
+    "status": "success",
+    "confidence": 0.95,
+    "summary": "Short summary of the request",
+    "category": "lead"
+}}
+
+Allowed intent values:
+sales, support, lead_qualification, other
+
+Allowed status values:
+success, needs_review, rejected
+
+Allowed category values:
+lead, customer_support, general, unknown
+"""
+
         if provider_function:
             llm_response = provider_function(prompt)
             provider_name = "mock"
@@ -88,15 +111,15 @@ User request:
             provider_name = provider_result["provider"]
             failed_over = provider_result["failed_over"]
 
-        # Validate and perform one repair if required
         def repair_callback(original, error):
             if repair_function:
                 return repair_function(original, error)
+
             return repair_response(original, error)
 
         extracted = validate_with_repair(
             llm_response,
-            repair_callback,
+            repair_callback
         )
 
         return {
@@ -104,25 +127,118 @@ User request:
             "provider": provider_name,
             "failed_over": failed_over,
             "routing": routing["route"],
-            "result": extracted.model_dump(),
+            "result": extracted.model_dump()
         }
 
     except Exception as error:
-        # If provider calls or validation repair fail,
-        # send the request to manual review.
+        print("MODULE 5 PROCESSING ERROR:", repr(error))
+
         manual_review_queue.append({
-            "request": routing["safe_text"],
+            "request": user_text,
             "error": str(error),
-            "reason": "processing_failed",
+            "reason": "processing_failed"
         })
 
         return {
             "status": "manual_review",
             "reason": "processing_failed",
-            "queue_size": len(manual_review_queue),
+            "queue_size": len(manual_review_queue)
+        }
+
+
+def process_matched_lead(
+    matched_lead: MatchedLead,
+    provider_function=None,
+    repair_function=None
+) -> dict[str, Any]:
+    """Process a MatchedLead received from Module 4."""
+
+    try:
+        lead_data = matched_lead.model_dump()
+
+        prompt = f"""
+You are a business lead extraction assistant.
+
+Analyze the MatchedLead data received from Module 4.
+
+MatchedLead:
+{json.dumps(lead_data, indent=2)}
+
+Create an ExtractedAction using ONLY the supplied information.
+
+Return ONLY valid JSON in this format:
+{{
+    "record_id": "{matched_lead.record_id}",
+    "category": "lead",
+    "structured_fields": {{}},
+    "draft_text": "A concise business lead summary.",
+    "needs_human": true
+}}
+
+Rules:
+- Preserve the exact record_id.
+- Do not invent missing business information.
+- Put extracted information in structured_fields.
+- Set needs_human to true when information is insufficient
+  or requires human verification.
+- Return valid JSON only.
+"""
+
+        if provider_function:
+            llm_response = provider_function(prompt)
+            provider_name = "mock"
+            failed_over = False
+        else:
+            provider_result = generate_with_failover(prompt)
+            llm_response = provider_result["response"]
+            provider_name = provider_result["provider"]
+            failed_over = provider_result["failed_over"]
+
+        def repair_callback(original, error):
+            if repair_function:
+                return repair_function(original, error)
+
+            return repair_matched_action(original, error)
+
+        try:
+            action_data = json.loads(llm_response)
+            action = ExtractedAction.model_validate(action_data)
+
+        except Exception as first_error:
+            repaired_response = repair_callback(
+                llm_response,
+                str(first_error)
+            )
+
+            action_data = json.loads(repaired_response)
+            action = ExtractedAction.model_validate(action_data)
+
+        if action.record_id != matched_lead.record_id:
+            raise ValueError("Output record_id does not match input record_id")
+
+        return {
+            "status": "success",
+            "provider": provider_name,
+            "failed_over": failed_over,
+            "result": action.model_dump()
+        }
+
+    except Exception as error:
+        print("MODULE 5 MATCHED LEAD ERROR:", repr(error))
+
+        manual_review_queue.append({
+            "request": matched_lead.model_dump(),
+            "error": str(error),
+            "reason": "processing_failed"
+        })
+
+        return {
+            "status": "manual_review",
+            "record_id": matched_lead.record_id,
+            "reason": "processing_failed",
+            "queue_size": len(manual_review_queue)
         }
 
 
 def get_manual_review_items() -> list[dict[str, Any]]:
-    """Return pending manual-review items."""
     return list(manual_review_queue)
