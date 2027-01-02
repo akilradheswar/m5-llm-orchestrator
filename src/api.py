@@ -3,9 +3,8 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from src.schemas import MatchedLead
 from src.orchestrator import process_matched_lead
-
+from src.schemas import MatchedLead
 
 app = FastAPI(
     title="Module 5 - LLM Orchestrator API",
@@ -54,7 +53,7 @@ def receive_matched_lead(data: MatchedLead):
             reason=output.get("reason")
         )
 
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         print("MATCHED LEAD API ERROR:", repr(error))
 
         raise HTTPException(

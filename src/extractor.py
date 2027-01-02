@@ -1,7 +1,7 @@
 import json
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
 class ExtractionResult(BaseModel):
@@ -45,7 +45,8 @@ def extract_structured_output(
 ) -> ExtractionResult:
     """
     Convert an LLM JSON response into validated data.
-    Invalid responses raise a Pydantic ValidationError.
+    Invalid responses raise a Pydantic ValidationError
+    or ValueError.
     """
 
     try:
@@ -73,7 +74,7 @@ def validate_with_repair(
     except (ValidationError, ValueError) as first_error:
 
         if repair_callback is None:
-            raise first_error
+            raise
 
         repaired_response = repair_callback(
             initial_response,

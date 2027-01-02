@@ -8,7 +8,6 @@ from pydantic import ValidationError
 from src.extractor import ExtractionResult
 from src.router import detect_prompt_injection
 
-
 ROOT = Path(__file__).resolve().parent
 FIXTURE_FILE = ROOT / "fixtures" / "golden_cases.json"
 REPORT_DIR = ROOT / "reports"
@@ -172,7 +171,7 @@ def run_evaluation():
                 "correct": predicted == expected,
             })
 
-        except Exception as error:
+        except (ValueError, TypeError, KeyError) as error:
             results.append({
                 "id": case["id"],
                 "type": case["type"],

@@ -1,11 +1,11 @@
 import time
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Callable, Optional
 
-from openai import OpenAI
-from groq import Groq
 from google import genai
+from groq import Groq
+from openai import OpenAI
 
 from src import config
 
@@ -20,6 +20,7 @@ class RateLimitError(ProviderError):
 
 def _is_rate_limit_error(error: Exception) -> bool:
     """Identify HTTP 429 responses from provider SDK exceptions."""
+
     status_code = getattr(error, "status_code", None)
 
     if status_code is None:
@@ -29,13 +30,14 @@ def _is_rate_limit_error(error: Exception) -> bool:
     return status_code == 429
 
 
-def _get_retry_after(error: Exception) -> Optional[float]:
+def _get_retry_after(error: Exception) -> float | None:
     """Read Retry-After as seconds or an HTTP date."""
 
     response = getattr(error, "response", None)
     headers = getattr(response, "headers", {}) or {}
 
     retry_after = headers.get("Retry-After")
+
     if retry_after is None:
         retry_after = headers.get("retry-after")
 
@@ -51,10 +53,10 @@ def _get_retry_after(error: Exception) -> Optional[float]:
         retry_date = parsedate_to_datetime(retry_after)
 
         if retry_date.tzinfo is None:
-            retry_date = retry_date.replace(tzinfo=timezone.utc)
+            retry_date = retry_date.replace(tzinfo=UTC)
 
         delay = (
-            retry_date - datetime.now(timezone.utc)
+            retry_date - datetime.now(UTC)
         ).total_seconds()
 
         return max(0.0, delay)
@@ -66,10 +68,7 @@ def _get_retry_after(error: Exception) -> Optional[float]:
 def call_with_rate_limit_retry(
     operation: Callable[[], str],
 ) -> str:
-    """
-    Retry HTTP 429 errors using Retry-After or exponential backoff.
-    The configured retry count does not include the first attempt.
-    """
+    """Retry HTTP 429 errors using Retry-After or exponential backoff."""
 
     max_retries = config.MAX_RATE_LIMIT_RETRIES
     base_delay = config.RATE_LIMIT_BASE_DELAY
@@ -96,9 +95,7 @@ def call_with_rate_limit_retry(
             else:
                 delay = base_delay * (2 ** attempt)
 
-            # Prevent an unexpectedly long wait.
             delay = min(delay, 8.0)
-
             time.sleep(delay)
 
     raise ProviderError("Provider request could not be completed")
@@ -190,8 +187,8 @@ PROVIDERS: dict[str, Callable[[str], str]] = {
 
 def generate_with_failover(
     prompt: str,
-    primary: Optional[Callable[[str], str]] = None,
-    secondary: Optional[Callable[[str], str]] = None,
+    primary: Callable[[str], str] | None = None,
+    secondary: Callable[[str], str] | None = None,
 ) -> dict:
     """Try the primary provider, then fail over to the secondary."""
 
@@ -221,7 +218,7 @@ def generate_with_failover(
             "failed_over": False,
         }
 
-    except Exception as primary_error:
+    except Exception as primary_error:  # noqa: BLE001
         try:
             result = secondary_call(prompt)
 
